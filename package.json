@@ -1,0 +1,39 @@
+{
+  "name": "foretell",
+  "version": "0.1.0",
+  "private": true,
+  "description": "P3: a simulated prediction market on points with no cash value. Contract registry, YES/NO trading on the P2 order book, automatic resolution from public sources, disputes, settlement and calibration scoring.",
+  "type": "module",
+  "workspaces": [
+    "packages/core",
+    "apps/server",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @foretell/core && npm run build -w @foretell/server && npm run build -w @foretell/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run build -w @foretell/core && npm test --workspaces --if-present",
+    "test:core": "npm test -w @foretell/core",
+    "test:server": "npm run build -w @foretell/core && npm test -w @foretell/server",
+    "dev": "npm run build -w @foretell/core && npm run dev -w @foretell/server",
+    "seed": "npm run build -w @foretell/core && npm run seed -w @foretell/server",
+    "pg:up": "bash scripts/pg-local.sh start",
+    "pg:down": "bash scripts/pg-local.sh stop"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@counterpoint/engine": "file:../56_Counterpoint/packages/engine"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1",
+    "fast-check": "^4.11.0",
+    "pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
