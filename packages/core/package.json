@@ -1,0 +1,21 @@
+{
+  "name": "@foretell/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Foretell domain core: contract registry, lifecycle, settlement on the P2 ledger, resolution adapters, forecasts and calibration. Points only, no cash value.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@counterpoint/engine": "0.1.0",
+    "zod": "^4.6.7"
+  }
+}
