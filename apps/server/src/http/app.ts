@@ -35,6 +35,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type pg from "pg";
 import { z } from "zod";
 import { hashKey, KeyRing, newApiKey, newUserId, safeEqual, type Principal } from "../auth.js";
+import { registerAccountRoutes, type AccountOptions } from "../account/routes.js";
 import { LogStore } from "../db/store.js";
 import { Scheduler, type SchedulerOptions } from "../scheduler.js";
 import { Writer, type WriterOptions } from "../writer.js";
@@ -44,6 +45,8 @@ export interface AppOptions {
   adminToken?: string;
   rateLimitPerMinute?: number;
   accountsPerHourPerIp?: number;
+  /** Account-flow options (OAuth providers, app URL, auth rate limit). */
+  account?: AccountOptions;
   writer?: WriterOptions;
   sources?: SourceSet;
   scheduler?: SchedulerOptions & { everyMs?: number };
@@ -117,11 +120,22 @@ export async function buildApp(opts: AppOptions): Promise<App> {
     return null;
   }
 
-  function principal(req: FastifyRequest, reply: FastifyReply): Principal | null {
+  /** Placeholder until the account module is registered below (it needs `fail`, `parse` and `run` first). */
+  let accountResolve: (req: FastifyRequest) => Promise<{ p: Principal } | { gate: { status: number; code: string; detail: string } } | null> = async () => null;
+
+  /** Demo key (Bearer ftsim_ from POST /v1/accounts), account API key (Bearer), or session cookie. */
+  async function principal(req: FastifyRequest, reply: FastifyReply): Promise<Principal | null> {
     const h = req.headers.authorization;
-    const p = keys.resolve(h?.startsWith("Bearer ") ? h.slice(7) : undefined);
-    if (!p) void fail(reply, 401, "UNAUTHORIZED", "send Authorization: Bearer <api key> (create a demo account at POST /v1/accounts)");
-    return p;
+    const demo = keys.resolve(h?.startsWith("Bearer ") ? h.slice(7) : undefined);
+    if (demo) return { ...demo, via: "demo" };
+    const r = await accountResolve(req);
+    if (r && "p" in r) return r.p;
+    if (r && "gate" in r) {
+      void fail(reply, r.gate.status, r.gate.code, r.gate.detail);
+      return null;
+    }
+    void fail(reply, 401, "UNAUTHORIZED", "send Authorization: Bearer <api key>, or sign in (demo accounts: POST /v1/accounts)");
+    return null;
   }
 
   function admin(req: FastifyRequest, reply: FastifyReply): boolean {
@@ -244,20 +258,39 @@ export async function buildApp(opts: AppOptions): Promise<App> {
   );
 
   app.get("/v1/me", async (req, reply) => {
-    const p = principal(req, reply);
+    const p = await principal(req, reply);
     if (!p) return;
     return plain({ user: { id: p.userId, name: p.name }, portfolio: portfolio(m(), p.userId, now()), orders: m().openOrders(p.userId) });
   });
 
   /** Account deletion: removes the display name and key; ledger totals are untouched. */
   app.delete("/v1/me", async (req, reply) => {
-    const p = principal(req, reply);
+    const p = await principal(req, reply);
     if (!p) return;
+    if (p.accountId) return fail(reply, 403, "PASSWORD_REQUIRED", "email accounts are deleted with POST /v1/account/delete, which asks for your password");
     const r = await run(reply, { type: "DeleteUser", userId: p.userId });
     if (!r) return;
     keys.remove(p.userId);
     return { deleted: true, note: "Display name and API key removed. Ledger entries stay, under a pseudonymous id, so totals are unchanged." };
   });
+
+  // ------------------------------------------------------------------ email accounts (identity outside the event log)
+
+  const accounts = registerAccountRoutes({
+    app,
+    pool: opts.pool,
+    keys,
+    m,
+    submit: (cmd, extra) => writer.submit(cmd, extra),
+    fail,
+    parse,
+    admin,
+    plain,
+    accountsPerHourPerIp: opts.accountsPerHourPerIp ?? 30,
+    opts: opts.account ?? {},
+  });
+  accountResolve = accounts.resolve;
+  accounts.bindPrincipal(principal);
 
   // ------------------------------------------------------------------ Charter: contracts
 
@@ -360,10 +393,12 @@ export async function buildApp(opts: AppOptions): Promise<App> {
   // ------------------------------------------------------------------ trading
 
   app.post("/v1/contracts/:id/trade", async (req, reply) => {
-    const p = principal(req, reply);
+    const p = await principal(req, reply);
     const id = p && parse(Id, (req.params as { id: string }).id, reply);
     const b = id && parse(TradeBody, req.body, reply);
     if (!p || !id || !b) return;
+    const gate = await accounts.guard(p, "orders");
+    if (gate) return fail(reply, gate.status, gate.code, gate.detail);
     const r = await run(reply, {
       type: "PlaceOrder",
       userId: p.userId,
@@ -378,12 +413,13 @@ export async function buildApp(opts: AppOptions): Promise<App> {
     }, 201);
     if (!r) return;
     if (r.duplicate) reply.code(200);
+    else await accounts.record(p, "orders");
     return plain({ order: r.data.order, duplicate: r.duplicate });
   });
 
   for (const kind of ["mint", "merge"] as const) {
     app.post(`/v1/contracts/:id/${kind}`, async (req, reply) => {
-      const p = principal(req, reply);
+      const p = await principal(req, reply);
       const id = p && parse(Id, (req.params as { id: string }).id, reply);
       const b = id && parse(PairsBody, req.body, reply);
       if (!p || !id || !b) return;
@@ -394,13 +430,13 @@ export async function buildApp(opts: AppOptions): Promise<App> {
   }
 
   app.get("/v1/orders", async (req, reply) => {
-    const p = principal(req, reply);
+    const p = await principal(req, reply);
     if (!p) return;
     return plain({ orders: m().openOrders(p.userId) });
   });
 
   app.delete("/v1/orders/:orderId", async (req, reply) => {
-    const p = principal(req, reply);
+    const p = await principal(req, reply);
     const orderId = p && parse(z.coerce.number().int().positive(), (req.params as { orderId: string }).orderId, reply);
     if (!p || !orderId) return;
     const r = await run(reply, { type: "CancelOrder", userId: p.userId, orderId });
@@ -462,7 +498,7 @@ export async function buildApp(opts: AppOptions): Promise<App> {
   });
 
   app.post("/v1/contracts/:id/disputes", async (req, reply) => {
-    const p = principal(req, reply);
+    const p = await principal(req, reply);
     const id = p && parse(Id, (req.params as { id: string }).id, reply);
     const b = id && parse(z.object({ reason: z.string().trim().min(10).max(1000) }).strict(), req.body, reply);
     if (!p || !id || !b) return;
@@ -486,12 +522,15 @@ export async function buildApp(opts: AppOptions): Promise<App> {
   // ------------------------------------------------------------------ forecasts and scoring (INV-7)
 
   app.post("/v1/contracts/:id/forecasts", async (req, reply) => {
-    const p = principal(req, reply);
+    const p = await principal(req, reply);
     const id = p && parse(Id, (req.params as { id: string }).id, reply);
     const b = id && parse(z.object({ probability: z.number().int().min(0).max(100) }).strict(), req.body, reply);
     if (!p || !id || !b) return;
+    const gate = await accounts.guard(p, "forecasts");
+    if (gate) return fail(reply, gate.status, gate.code, gate.detail);
     const r = await run(reply, { type: "Forecast", userId: p.userId, contractId: id, probability: b.probability }, 201);
     if (!r) return;
+    await accounts.record(p, "forecasts");
     return plain(r.data);
   });
 

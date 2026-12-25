@@ -13,6 +13,9 @@ export interface Principal {
   userId: string;
   name: string;
   kind: string;
+  /** Set when the caller is an email account (session cookie or account API key); demo-key callers have none. */
+  accountId?: string;
+  via?: "demo" | "session" | "apikey";
 }
 
 export class KeyRing {

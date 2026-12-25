@@ -2,6 +2,7 @@ import { createSources, HOUR, MINUTE, type ContractSpec, type QuakeRule } from "
 import { ensureBot, MM_USER } from "../src/bootstrap.js";
 import { resetDatabase } from "../src/db/migrate.js";
 import { createPool, type Pool } from "../src/db/pool.js";
+import type { AccountOptions } from "../src/account/routes.js";
 import { buildApp, type App } from "../src/http/app.js";
 
 export const DATABASE_URL = process.env.TEST_DATABASE_URL ?? ""; // never DATABASE_URL: tests wipe the database
@@ -25,12 +26,13 @@ export async function freshPool(): Promise<Pool> {
   return pool;
 }
 
-export async function startApp(pool: Pool, clock: Clock, mm = true): Promise<App> {
+export async function startApp(pool: Pool, clock: Clock, mm = true, account: AccountOptions = {}): Promise<App> {
   const app = await buildApp({
     pool,
     adminToken: "test-admin",
     rateLimitPerMinute: 100_000,
     accountsPerHourPerIp: 10_000,
+    account: { authPerMinute: 100_000, appUrl: "http://localhost:8686", ...account },
     writer: { now: clock.now },
     sources: createSources({ usgs: { fetchImpl: (() => Promise.reject(new Error("network disabled in tests"))) as typeof fetch, minGapMs: 0 } }),
     scheduler: { retryMs: 5 * MINUTE, mm: mm ? { userId: MM_USER, halfSpread: 2, size: 25, refreshMs: 10 * MINUTE } : null },

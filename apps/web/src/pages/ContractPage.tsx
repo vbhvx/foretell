@@ -55,11 +55,13 @@ function Ticket({ c, onDone }: { c: Contract; onDone: () => void }) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const open = c.status === "OPEN" && Date.now() < c.closeAt;
-  if (!session.key())
+  if (!session.active())
     return (
       <div className="card ticket">
         <h2>Trade</h2>
-        <p className="muted small">Start a demo account (top right) to get 1,000 points. Points are simulated and have no cash value.</p>
+        <p className="muted small">
+          <a href="#/signup">Create an account</a> or <a href="#/login">log in</a> to get 1,000 points. Points are simulated and have no cash value.
+        </p>
       </div>
     );
   if (!open)
@@ -200,7 +202,7 @@ function Timeline({ c }: { c: Contract }) {
 function Dispute({ c, onDone }: { c: Contract; onDone: () => void }) {
   const [reason, setReason] = useState("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const canOpen = c.status === "RESOLVED" && c.disputeUntil !== null && Date.now() < c.disputeUntil && !!session.key();
+  const canOpen = c.status === "RESOLVED" && c.disputeUntil !== null && Date.now() < c.disputeUntil && session.active();
   return (
     <div className="card">
       <h2>Disputes</h2>
@@ -257,7 +259,7 @@ export function ContractPage({ id }: { id: string }) {
   return (
     <>
       <p className="small">
-        <a href="#/">Markets</a> / {c.id}
+        <a href="#/markets">Markets</a> / {c.id}
       </p>
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
         <span className={`chip ${c.status}`}>{c.status}</span>

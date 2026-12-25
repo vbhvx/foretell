@@ -186,3 +186,160 @@ BEGIN
 END $$;
 
 INSERT INTO schema_version (version) VALUES (1) ON CONFLICT DO NOTHING;
+
+-- ---------------------------------------------------------------------------------------------
+-- Account flow (version 2). Additive only. IDENTITY DATA LIVES OUTSIDE THE EVENT LOG: nothing below
+-- is ever written to `commands`, so replay and recovery are unaffected. An account points at its
+-- trading user by reference (accounts.user_id -> users.id); billing here is simulated and never
+-- touches points, orders or settlement.
+-- ---------------------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS accounts (
+  id                    text PRIMARY KEY,
+  email                 text NOT NULL,
+  password_hash         text,
+  user_id               text NOT NULL REFERENCES users (id),
+  name                  text NOT NULL,
+  verified_at           timestamptz,
+  onboarding_step       integer NOT NULL DEFAULT 1,
+  onboarded_at          timestamptz,
+  profile               jsonb NOT NULL DEFAULT '{}'::jsonb,
+  prefs                 jsonb NOT NULL DEFAULT '{}'::jsonb,
+  plan                  text NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'analyst', 'desk')),
+  period_start          timestamptz NOT NULL DEFAULT now(),
+  period_end            timestamptz NOT NULL DEFAULT now() + interval '30 days',
+  cancel_at_period_end  boolean NOT NULL DEFAULT false,
+  totp_secret           text,
+  totp_enabled          boolean NOT NULL DEFAULT false,
+  totp_last_step        bigint,
+  deactivated_at        timestamptz,
+  created_at            timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_email_idx ON accounts (lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_user_idx ON accounts (user_id);
+
+CREATE TABLE IF NOT EXISTS account_sessions (
+  id          text PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  token_hash  text NOT NULL UNIQUE,
+  user_agent  text,
+  ip          text,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  last_seen   timestamptz NOT NULL DEFAULT now(),
+  expires_at  timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS account_sessions_acct_idx ON account_sessions (account_id);
+
+-- One-time tokens (email verification, password reset, 2FA challenges, emailed codes), hashed at rest.
+CREATE TABLE IF NOT EXISTS account_tokens (
+  id          bigserial PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  kind        text NOT NULL CHECK (kind IN ('verify', 'reset', 'challenge', 'email_code', 'oauth_state')),
+  token_hash  text NOT NULL,
+  attempts    integer NOT NULL DEFAULT 0,
+  expires_at  timestamptz NOT NULL,
+  used_at     timestamptz
+);
+CREATE INDEX IF NOT EXISTS account_tokens_hash_idx ON account_tokens (token_hash);
+
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  id          bigserial PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  code_hash   text NOT NULL,
+  used_at     timestamptz
+);
+CREATE INDEX IF NOT EXISTS recovery_codes_acct_idx ON recovery_codes (account_id);
+
+CREATE TABLE IF NOT EXISTS account_oauth (
+  provider    text NOT NULL,
+  subject     text NOT NULL,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  PRIMARY KEY (provider, subject)
+);
+
+CREATE TABLE IF NOT EXISTS account_api_keys (
+  id          text PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  label       text NOT NULL,
+  prefix      text NOT NULL,
+  key_hash    text NOT NULL UNIQUE,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  last_used   timestamptz,
+  revoked_at  timestamptz
+);
+
+CREATE TABLE IF NOT EXISTS usage_counters (
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  period      text NOT NULL,
+  metric      text NOT NULL,
+  n           bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id, period, metric)
+);
+
+-- Simulated billing: only a brand and last four digits are kept, never a card number.
+CREATE TABLE IF NOT EXISTS sim_cards (
+  id          text PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  brand       text NOT NULL,
+  last4       text NOT NULL,
+  exp_month   integer NOT NULL,
+  exp_year    integer NOT NULL,
+  is_default  boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS sim_invoices (
+  id            text PRIMARY KEY,
+  account_id    text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  plan          text NOT NULL,
+  amount_cents  integer NOT NULL,
+  description   text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS account_notifications (
+  id          bigserial PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  kind        text NOT NULL,
+  title       text NOT NULL,
+  body        text NOT NULL DEFAULT '',
+  link        text,
+  dedupe_key  text,
+  read_at     timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS account_notifications_dedupe ON account_notifications (account_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS support_threads (
+  id          bigserial PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  subject     text NOT NULL,
+  status      text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS support_messages (
+  id          bigserial PRIMARY KEY,
+  thread_id   bigint NOT NULL REFERENCES support_threads (id) ON DELETE CASCADE,
+  author      text NOT NULL CHECK (author IN ('user', 'support')),
+  body        text NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS account_activity (
+  id          bigserial PRIMARY KEY,
+  account_id  text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  kind        text NOT NULL,
+  detail      text NOT NULL DEFAULT '',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS account_activity_acct_idx ON account_activity (account_id, id DESC);
+
+-- Development mail outbox. No provider is configured, so mail is logged and kept here (non-production only).
+CREATE TABLE IF NOT EXISTS dev_emails (
+  id          bigserial PRIMARY KEY,
+  to_email    text NOT NULL,
+  subject     text NOT NULL,
+  body        text NOT NULL,
+  link        text,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO schema_version (version) VALUES (2) ON CONFLICT DO NOTHING;

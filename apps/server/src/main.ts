@@ -24,6 +24,7 @@ const app = await buildApp({
   adminToken: env.ADMIN_TOKEN,
   rateLimitPerMinute: Number(env.RATE_LIMIT_PER_MIN ?? 600),
   accountsPerHourPerIp: Number(env.ACCOUNTS_PER_HOUR ?? 30),
+  account: { authPerMinute: Number(env.AUTH_PER_MIN ?? 30), appUrl: env.APP_URL },
   writer: { log },
   scheduler: {
     everyMs: Number(env.TICK_MS ?? 5000),

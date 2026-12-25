@@ -1,8 +1,18 @@
-/** Thin client for the Foretell v1 API. The demo key lives in localStorage on this device only. */
+/** Thin client for the Foretell v1 API. A demo key lives in localStorage on this device only; email accounts use an HttpOnly session cookie. */
 const KEY = "foretell.demoKey";
 const NAME = "foretell.demoName";
 
+let accountActive = false;
+
 export const session = {
+  /** True when an email-account session is active (cookie held by the browser; the page cannot read it). */
+  setAccount(v: boolean) {
+    accountActive = v;
+  },
+  /** Signed in either way: demo key on this device, or an email account session. */
+  active(): boolean {
+    return accountActive || session.key() !== null;
+  },
   key(): string | null {
     try {
       return localStorage.getItem(KEY);
